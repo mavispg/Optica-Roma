@@ -17,7 +17,7 @@ async function fetchLatestSales(limit = 5) {
         // Try ordering by created_at first
         let { data, error } = await _supabase
             .from('ventas')
-            .select(`codigo_venta, fecha, monto_total, adelanto, saldo, datos_compra, vendedora, metodo_pago, clientes (nombre)`)
+            .select(`codigo_venta, fecha, monto_total, adelanto, saldo, datos_compra, vendedora, metodo_pago, es_garantia, garantia_nota_origen, garantia_laboratorio, garantia_motivo, garantia_costo, clientes (nombre)`)
             .order('created_at', { ascending: false })
             .limit(limit);
 
@@ -25,7 +25,7 @@ async function fetchLatestSales(limit = 5) {
         if (error || !data || data.length === 0) {
             const res = await _supabase
                 .from('ventas')
-                .select(`codigo_venta, fecha, monto_total, adelanto, saldo, datos_compra, vendedora, metodo_pago, clientes (nombre)`)
+                .select(`codigo_venta, fecha, monto_total, adelanto, saldo, datos_compra, vendedora, metodo_pago, es_garantia, garantia_nota_origen, garantia_laboratorio, garantia_motivo, garantia_costo, clientes (nombre)`)
                 .order('codigo_venta', { ascending: false })
                 .limit(limit);
             data = res.data;
@@ -64,8 +64,8 @@ function renderLatestSales(sales) {
         item.innerHTML = `
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
                 <div style="flex:1;">
-                    <div style="font-weight:700;">${codigo} — ${cliente}</div>
-                    <div style="font-size:0.85rem; color:#555; margin-top:6px;">${formatPurchaseDataForDisplay(s.datos_compra || '')}</div>
+                    <div style="font-weight:700;">${codigo}${getWarrantyBadge(s)} — ${cliente}</div>
+                    <div style="font-size:0.85rem; color:#555; margin-top:6px;">${formatPurchaseDataForDisplay(s.datos_compra || '')}${getWarrantyDetail(s)}</div>
                 </div>
                 <div style="text-align:right; min-width:160px;">
                     <div style="font-weight:700;">${total}</div>
@@ -1937,7 +1937,142 @@ let originalSaleDate = null; // TRACK ORIGINAL DATE FOR CLEANUP
 let originalSaleCreatedAt = null; // DISTINGUISH THE INITIAL PAYMENT FROM LATER PAYMENTS
 let originalEgresoId = null; // TRACK ORIGINAL EGRESO LINK
 let originalLunaId = null; // TRACK GENERATED LENS LINK FOR CLEANUP ON EDIT
+let originalGarantiaEgresoId = null; // TRACK THE EXPENSE CREATED FOR A WARRANTY NOTE
 let selectedMonturas = []; // Array of {id, name} for current form
+
+// ===== Garantía: a normal sale note marked as warranty, with optional details =====
+function setWarrantyFields(sale = null) {
+    const chk = document.getElementById('chk_garantia');
+    const isWarranty = !!sale?.es_garantia;
+    if (chk) chk.checked = isWarranty;
+    applyWarrantyMode(isWarranty);
+    const values = {
+        g_nota_origen: sale?.garantia_nota_origen || '',
+        g_laboratorio: sale?.garantia_laboratorio || '',
+        g_motivo: sale?.garantia_motivo || '',
+        g_costo: sale?.garantia_costo ?? ''
+    };
+    Object.entries(values).forEach(([id, value]) => {
+        const input = document.getElementById(id);
+        if (input) input.value = value;
+    });
+}
+
+function readWarrantyForm() {
+    const chk = document.getElementById('chk_garantia');
+    const text = id => (document.getElementById(id)?.value || '').trim();
+    const isWarranty = !!chk?.checked;
+    const costRaw = text('g_costo');
+    const cost = costRaw === '' ? null : Number(costRaw);
+    return {
+        isWarranty,
+        costRaw,
+        cost,
+        notaOrigen: isWarranty ? (text('g_nota_origen') || null) : null,
+        laboratorio: isWarranty ? (text('g_laboratorio') || null) : null,
+        motivo: isWarranty ? (text('g_motivo') || null) : null
+    };
+}
+
+function getWarrantyBadge(sale) {
+    return sale?.es_garantia ? '<span class="warranty-badge" title="Garantía">G</span>' : '';
+}
+
+function getWarrantyDetail(sale) {
+    if (!sale?.es_garantia) return '';
+    const parts = [];
+    if (sale.garantia_nota_origen) parts.push(`de nota ${escapeWarrantyText(sale.garantia_nota_origen)}`);
+    if (sale.garantia_laboratorio) parts.push(escapeWarrantyText(sale.garantia_laboratorio));
+    if (sale.garantia_motivo) parts.push(escapeWarrantyText(sale.garantia_motivo));
+    if (sale.garantia_costo != null) parts.push(`costo ${formatCurrency(String(sale.garantia_costo))}`);
+    return `<span class="warranty-detail"><strong>Garantía</strong>${parts.length ? ': ' + parts.join(' · ') : ''}</span>`;
+}
+
+function getWarrantySearchText(sale) {
+    if (!sale?.es_garantia) return '';
+    return ['garantia', 'garantía', sale.garantia_nota_origen, sale.garantia_laboratorio, sale.garantia_motivo]
+        .filter(Boolean).join(' ');
+}
+
+function escapeWarrantyText(value) {
+    return String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+// Warranty mode: section 02 becomes "Detalle de la garantía". Products, lens, prescription,
+// frame and consultation are hidden and ignored on save (no stock, lens or consultation records).
+function applyWarrantyMode(isWarranty) {
+    const show = (id, visible) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = visible ? '' : 'none';
+    };
+    show('garantia_fields', isWarranty);
+    show('sale_products_heading', !isWarranty);
+    show('sale_summary_group', !isWarranty);
+
+    const productsGroup = document.getElementById('sale_products_group');
+    if (productsGroup) {
+        Array.from(productsGroup.children).forEach(child => {
+            if (child.id !== 'sale_vendedora_field') child.style.display = isWarranty ? 'none' : '';
+        });
+    }
+
+    // Section 03 (client payment) does not apply: a warranty is saved with total 0 and no payment.
+    const paymentHeading = document.querySelector('#addClientForm .sale-form-heading-payment');
+    for (let el = paymentHeading; el && !el.matches('button[type="submit"]'); el = el.nextElementSibling) {
+        el.classList.toggle('warranty-hidden', isWarranty);
+    }
+
+    const vendedora = document.getElementById('sel_vendedora');
+    if (vendedora) vendedora.required = !isWarranty;
+
+    // A warranty usually has no payment; the save logic still asks for a method if an advance is entered.
+    const paymentMethod = document.getElementById('c_payment_method');
+    if (paymentMethod) {
+        if (isWarranty) {
+            if (paymentMethod.dataset.requiredBeforeWarranty === undefined) {
+                paymentMethod.dataset.requiredBeforeWarranty = paymentMethod.required ? '1' : '0';
+            }
+            paymentMethod.required = false;
+        } else if (paymentMethod.dataset.requiredBeforeWarranty !== undefined) {
+            const splitChecked = document.getElementById('chk_split_payment')?.checked;
+            paymentMethod.required = paymentMethod.dataset.requiredBeforeWarranty === '1' && !splitChecked;
+            delete paymentMethod.dataset.requiredBeforeWarranty;
+        }
+    }
+    ['c_total', 'c_advance'].forEach(id => {
+        const input = document.getElementById(id);
+        if (input) input.required = !isWarranty;
+    });
+    const vendedoraLabel = document.getElementById('sel_vendedora_label');
+    if (vendedoraLabel) {
+        vendedoraLabel.innerHTML = isWarranty
+            ? 'Atendido por <span class="optional-label">(opcional)</span>'
+            : 'Vendedora';
+    }
+}
+
+function buildWarrantyPurchaseData() {
+    // Keep the 7-part format so lists and reports still read the seller (last part).
+    const vendedora = document.getElementById('sel_vendedora')?.value || '';
+    return `||||||${vendedora}`;
+}
+
+const chkGarantia = document.getElementById('chk_garantia');
+if (chkGarantia) {
+    chkGarantia.addEventListener('change', () => {
+        applyWarrantyMode(chkGarantia.checked);
+        const total = document.getElementById('c_total');
+        const advance = document.getElementById('c_advance');
+        if (chkGarantia.checked) {
+            // A warranty is usually free for the client; it can still be changed by hand.
+            if (total) total.value = '0';
+            if (advance) advance.value = '0';
+        } else if (typeof calculateSaleTotalFromProducts === 'function') {
+            calculateSaleTotalFromProducts();
+        }
+        if (typeof calculateBalance === 'function') calculateBalance();
+    });
+}
 let selectedLaboratorios = []; // Array of strings for current form
 let isSavingClientSale = false;
 const prescriptionFieldIds = [
@@ -2056,6 +2191,8 @@ if(bAddCl) {
         originalSaleCreatedAt = null;
         originalEgresoId = null;
         originalLunaId = null;
+        originalGarantiaEgresoId = null;
+        setWarrantyFields(null);
         initialAdvanceOnEdit = 0;
         selectedMonturas = [];
         selectedLaboratorios = [];
@@ -2740,9 +2877,12 @@ if(addFormClient) {
         const dateRaw = document.getElementById('c_date').value;
         const name = document.getElementById('c_name').value.trim();
         const phone = document.getElementById('c_phone').value.trim();
-        const data = document.getElementById('c_data').value;
-        const totalRaw = document.getElementById('c_total').value;
-        const advanceRaw = document.getElementById('c_advance').value;
+        const warranty = readWarrantyForm();
+        // In warranty mode products are ignored: no lens record, consultation or frame stock change.
+        const data = warranty.isWarranty ? buildWarrantyPurchaseData() : document.getElementById('c_data').value;
+        // A warranty never records a client payment: total and advance are always 0.
+        const totalRaw = warranty.isWarranty ? '0' : document.getElementById('c_total').value;
+        const advanceRaw = warranty.isWarranty ? '0' : document.getElementById('c_advance').value;
         const total = Number(totalRaw);
         const advance = Number(advanceRaw);
         const balance = total - advance;
@@ -2769,11 +2909,19 @@ if(addFormClient) {
             await rejectSale('El adelanto no puede ser mayor que el monto total.');
             return;
         }
+        if (warranty.isWarranty && isEditingClient && initialAdvanceOnEdit > 0) {
+            await rejectSale('Esta venta tiene pagos registrados, así que no se puede convertir en garantía. Registra la garantía como una nota nueva.');
+            return;
+        }
+        if (warranty.isWarranty && warranty.costRaw !== '' && (!Number.isFinite(warranty.cost) || warranty.cost < 0)) {
+            await rejectSale('El costo de la garantía debe ser un importe válido igual o mayor que cero.');
+            return;
+        }
         
         // --- SPLIT PAYMENT LOGIC ---
-        let paymentMethod = document.getElementById('c_payment_method').value;
+        let paymentMethod = warranty.isWarranty ? '' : document.getElementById('c_payment_method').value;
         const chkSplit = document.getElementById('chk_split_payment');
-        if (chkSplit && chkSplit.checked) {
+        if (!warranty.isWarranty && chkSplit && chkSplit.checked) {
             const m1 = document.getElementById('split_method_1').value;
             const a1Raw = document.getElementById('split_amount_1').value;
             const m2 = document.getElementById('split_method_2').value;
@@ -3006,9 +3154,45 @@ if(addFormClient) {
                 });
             }
 
+            // 3b. Warranty cost -> its own expense, linked to this note
+            let garantia_egreso_id = isEditingClient ? originalGarantiaEgresoId : null;
+            const warrantyCost = warranty.isWarranty && warranty.cost !== null ? warranty.cost : null;
+            if (warrantyCost !== null && warrantyCost > 0) {
+                const descriptionParts = [`Nota ${id_venta}`];
+                if (warranty.notaOrigen) descriptionParts.push(`de nota ${warranty.notaOrigen}`);
+                if (warranty.laboratorio) descriptionParts.push(warranty.laboratorio);
+                if (warranty.motivo) descriptionParts.push(warranty.motivo);
+                const warrantyExpense = {
+                    fecha: dateRaw,
+                    categoria: 'Garantía',
+                    descripcion: descriptionParts.join(' - '),
+                    monto: warrantyCost
+                };
+                if (garantia_egreso_id) {
+                    transactionOperations.push({
+                        accion: 'actualizar',
+                        tabla: 'egresos',
+                        id: garantia_egreso_id,
+                        datos: warrantyExpense
+                    });
+                } else {
+                    transactionOperations.push({
+                        accion: 'insertar',
+                        tabla: 'egresos',
+                        guardar_como: 'egreso_garantia',
+                        datos: { ...warrantyExpense, codigo: await generateExpenseCode(), metodo_pago: 'Efectivo' }
+                    });
+                    garantia_egreso_id = { __ref: 'egreso_garantia.id' };
+                }
+            } else if (garantia_egreso_id) {
+                // No longer a warranty, or no cost: remove its expense
+                transactionOperations.push({ accion: 'eliminar', tabla: 'egresos', id: garantia_egreso_id });
+                garantia_egreso_id = null;
+            }
+
             // 4. Insert/Update Sale
             // Collect ALL Montura IDs from the tags
-            const monturaIdsArr = selectedMonturas.map(m => m.id);
+            const monturaIdsArr = warranty.isWarranty ? [] : selectedMonturas.map(m => m.id);
             const currentMonturaIds = monturaIdsArr.join(',');
 
             const saleData = {
@@ -3024,7 +3208,13 @@ if(addFormClient) {
                 saldo: balance,
                 vendedora: vendedora || null,
                 fecha: dateRaw,
-                metodo_pago: paymentMethod
+                metodo_pago: paymentMethod,
+                es_garantia: warranty.isWarranty,
+                garantia_nota_origen: warranty.notaOrigen,
+                garantia_laboratorio: warranty.laboratorio,
+                garantia_motivo: warranty.motivo,
+                garantia_costo: warrantyCost,
+                garantia_egreso_id: garantia_egreso_id
             };
 
             if (isEditingClient && saleId) {
@@ -3173,10 +3363,12 @@ if(addFormClient) {
             originalSaleCreatedAt = null;
             originalEgresoId = null;
             originalLunaId = null;
+            originalGarantiaEgresoId = null;
             selectedMonturas = []; // CLEAR TAGS
 
             document.querySelector('#addClientModal h2').innerText = 'Agregar Nuevo Cliente';
             addFormClient.reset();
+            setWarrantyFields(null);
             modalClient.style.display = 'none';
 
             const refreshResult = refreshSaleRelatedData().then(
@@ -3267,9 +3459,9 @@ async function fetchClients() {
                 newRow.setAttribute('data-id', v.id);
                 newRow.dataset.saleCode = String(v.codigo_venta || '');
                 newRow.innerHTML = `
-                    <td>${v.codigo_venta}</td>
+                    <td>${v.codigo_venta}${getWarrantyBadge(v)}</td>
                     <td>${v.clientes?.nombre || 'N/A'}</td>
-                    <td class="compact-cell">${formatPurchaseDataForDisplay(v.datos_compra)}</td>
+                    <td class="compact-cell">${formatPurchaseDataForDisplay(v.datos_compra)}${getWarrantyDetail(v)}</td>
                     <td>${v.clientes?.celular || ''}</td>
                     <td>${dateDisplay}</td>
                     <td>${formatCurrency(v.monto_total.toString())}</td>
@@ -3302,6 +3494,7 @@ async function fetchClients() {
                     parts.push(String(v.monto_total || ''));
                     parts.push(String(v.adelanto || ''));
                     parts.push(String(v.metodo_pago || ''));
+                    parts.push(getWarrantySearchText(v));
                     newRow.dataset.searchText = parts.join(' ').toLowerCase();
                 } catch (e) {
                     // if anything fails, fall back to using innerText (still ok)
@@ -3370,7 +3563,9 @@ function findSaleLocal(code) {
     const rows = tableBodyClients.getElementsByTagName('tr');
     for (let i = 0; i < rows.length; i++) {
         const cells = rows[i].getElementsByTagName('td');
-        if (cells[0] && String(cells[0].innerText).trim() === String(code).trim()) {
+        // Prefer the stored code: the visible cell may also contain the warranty "G" badge.
+        const rowCode = rows[i].dataset.saleCode ?? (cells[0] ? cells[0].innerText : '');
+        if (String(rowCode).trim() === String(code).trim()) {
             console.log('Venta encontrada en tabla (fila):', rows[i]);
             return rows[i];
         }
@@ -3663,13 +3858,16 @@ window.deleteSale = async function(id) {
         try {
             const { data: sale, error: saleFetchError } = await _supabase
                 .from('ventas')
-                .select('luna_id, egreso_id, montura_id, montura_ids, codigo_venta, datos_compra')
+                .select('*')
                 .eq('id', id)
                 .single();
             if (saleFetchError) throw saleFetchError;
             if (!sale) throw new Error('No se encontró la venta.');
 
             const operations = [];
+            if (sale.garantia_egreso_id) {
+                operations.push({ accion: 'eliminar', tabla: 'egresos', id: sale.garantia_egreso_id });
+            }
             const idsToRestore = sale.montura_ids
                 ? sale.montura_ids.split(',').map(value => value.trim()).filter(Boolean)
                 : (sale.montura_id ? [sale.montura_id] : []);
@@ -3762,6 +3960,8 @@ window.editSale = async function(id) {
         originalLunaId = v.luna_id || null;
         originalMonturaId = v.montura_id || null;
         originalMonturaIds = v.montura_ids || '';
+        originalGarantiaEgresoId = v.garantia_egreso_id || null;
+        setWarrantyFields(v);
 
         // Populate basic fields
         document.getElementById('c_id').value = v.codigo_venta || '';
@@ -3932,9 +4132,9 @@ if ((searchClientTextInput || searchClientDateInput) && tableBodyClients) {
         newRow.dataset.saleCode = String(v.codigo_venta || '');
         if (isTemp) newRow.setAttribute('data-temp', 'true');
         newRow.innerHTML = `
-            <td>${v.codigo_venta || ''}</td>
+            <td>${v.codigo_venta || ''}${getWarrantyBadge(v)}</td>
             <td>${v.clientes?.nombre || 'N/A'}</td>
-            <td class="compact-cell">${formatPurchaseDataForDisplay(v.datos_compra)}</td>
+            <td class="compact-cell">${formatPurchaseDataForDisplay(v.datos_compra)}${getWarrantyDetail(v)}</td>
             <td>${v.clientes?.celular || ''}</td>
             <td>${dateDisplay}</td>
             <td>${formatCurrency((v.monto_total || 0).toString())}</td>
@@ -3966,6 +4166,7 @@ if ((searchClientTextInput || searchClientDateInput) && tableBodyClients) {
             parts.push(String(v.monto_total || ''));
             parts.push(String(v.adelanto || ''));
             parts.push(String(v.metodo_pago || ''));
+            parts.push(getWarrantySearchText(v));
             newRow.dataset.searchText = parts.join(' ').toLowerCase();
             newRow.dataset.rawDate = v.fecha || ''; // Store raw date for filtering
         } catch (e) {
@@ -5106,6 +5307,7 @@ async function populateSummaryData(dateObj, dateStr, config) {
                     adelanto,
                     saldo,
                     metodo_pago,
+                    es_garantia,
                     clientes (nombre),
                     ventas_pagos (id)
                 )
@@ -5113,6 +5315,15 @@ async function populateSummaryData(dateObj, dateStr, config) {
             .eq('fecha', dateStr);
 
         if (pError) throw pError;
+
+        // Warranty notes have no payment, so they are fetched apart to still list them (with a G).
+        const { data: warrantyNotes, error: wError } = await _supabase
+            .from('ventas')
+            .select('id, codigo_venta, datos_compra, monto_total, adelanto, saldo, es_garantia, garantia_nota_origen, garantia_laboratorio, garantia_motivo, garantia_costo, clientes (nombre)')
+            .eq('fecha', dateStr)
+            .eq('es_garantia', true)
+            .order('codigo_venta', { ascending: true });
+        if (wError) throw wError;
 
         salesTbody.innerHTML = '';
         if (payments && payments.length > 0) {
@@ -5143,7 +5354,7 @@ async function populateSummaryData(dateObj, dateStr, config) {
                 tr.innerHTML = `
                     <td style="font-weight:600; color:#555; white-space: nowrap;">
                         <div style="display:flex; align-items:center; gap:8px;">
-                            ${v.codigo_venta}
+                            ${v.codigo_venta}${getWarrantyBadge(v)}
                             ${historyIconHtml}
                         </div>
                     </td>
@@ -5161,6 +5372,25 @@ async function populateSummaryData(dateObj, dateStr, config) {
             });
         }
 
+        const listedSaleIds = new Set((payments || []).map(p => p.ventas?.id).filter(Boolean));
+        (warrantyNotes || []).forEach(v => {
+            if (listedSaleIds.has(v.id)) return;
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td style="font-weight:600; color:#555; white-space: nowrap;">${v.codigo_venta}${getWarrantyBadge(v)}</td>
+                <td>
+                    <div style="font-weight:700; color:#333; margin-bottom:4px;">${v.clientes?.nombre || 'N/A'}</div>
+                    ${formatPurchaseDataForDisplay(v.datos_compra)}${getWarrantyDetail(v)}
+                </td>
+                <td style="text-align: right; color:#333; white-space: nowrap;">${formatCurrency(String(v.monto_total || 0))}</td>
+                <td style="text-align: right; color:#999; white-space: nowrap;">${formatCurrency('0')}</td>
+                <td style="text-align: right; color:#333; white-space: nowrap;">${formatCurrency(String(v.saldo || 0))}</td>
+                <td style="white-space: nowrap;"><span class="status-badge status-warranty">GARANTÍA</span></td>
+                <td style="white-space: nowrap;">-</td>
+            `;
+            salesTbody.appendChild(tr);
+        });
+
         // 2. Process Expenses
         const { data: expenses, error: eError } = await _supabase
             .from('egresos')
@@ -5175,9 +5405,11 @@ async function populateSummaryData(dateObj, dateStr, config) {
                 const amount = e.monto;
                 totalOut += amount;
 
-                const displayLabel = (e.categoria === 'Otros') ? e.descripcion : e.categoria;
+                let displayLabel = (e.categoria === 'Otros') ? e.descripcion : e.categoria;
+                // Warranty expenses show which note they belong to, e.g. "Garantía · Nota 4390 - Topsa - Mal biselado"
+                if (e.categoria === 'Garantía' && e.descripcion) displayLabel = `Garantía · ${e.descripcion}`;
                 const method = e.metodo_pago || 'Efectivo';
-                
+
                 if (method === 'Yape') totalYape -= amount;
                 else totalCash -= amount;
 
@@ -5354,8 +5586,13 @@ function exportSpecificDayToPDF(dateObj, config) {
     salesTableRows.forEach(row => {
         const cells = row.querySelectorAll('td');
         if (cells.length >= 7) {
+            // Keep the warranty mark readable in the PDF: "4390 (G)" instead of "4390G"
+            const codeCell = cells[0].cloneNode(true);
+            const warrantyBadge = codeCell.querySelector('.warranty-badge');
+            if (warrantyBadge) warrantyBadge.remove();
+            const codeText = codeCell.textContent.trim() + (warrantyBadge ? ' (G)' : '');
             salesRows.push([
-                cells[0].innerText,
+                codeText,
                 cells[1].innerText,
                 cells[2].innerText,
                 cells[3].innerText,
