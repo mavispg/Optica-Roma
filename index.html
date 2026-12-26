@@ -614,44 +614,11 @@
                         <input type="date" id="c_date" required>
                     </div>
                 </div>
-                <div class="warranty-box">
-                    <label class="warranty-toggle" for="chk_garantia">
-                        <input type="checkbox" id="chk_garantia"> Esta nota es una garantía
-                    </label>
-                </div>
-                <div id="garantia_fields" class="warranty-fields" style="display: none;">
-                    <div class="sale-form-heading sale-form-heading-warranty">
-                        <span class="sale-form-step">02</span>
-                        <div><h3>Detalle de la garantía</h3><p>Todos los campos son opcionales. El costo se registra como egreso.</p></div>
-                    </div>
-                    <div>
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label for="g_nota_origen">Nota original</label>
-                                <input type="text" id="g_nota_origen" placeholder="Ej. 2001">
-                            </div>
-                            <div class="form-group">
-                                <label for="g_laboratorio">Laboratorio</label>
-                                <input type="text" id="g_laboratorio" placeholder="Ej. Topsa">
-                            </div>
-                        </div>
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label for="g_motivo">Motivo</label>
-                                <input type="text" id="g_motivo" placeholder="Ej. Mal biselado">
-                            </div>
-                            <div class="form-group">
-                                <label for="g_costo">Costo (S/.)</label>
-                                <input type="number" id="g_costo" min="0" step="0.01" placeholder="0.00">
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="sale-form-heading sale-form-heading-products" id="sale_products_heading">
+                <div class="sale-form-heading sale-form-heading-products">
                     <span class="sale-form-step">02</span>
                     <div><h3>Productos y receta</h3><p>Agrega los productos y registra las medidas ópticas.</p></div>
                 </div>
-                <div class="form-group" id="sale_products_group">
+                <div class="form-group">
                     <label>Productos de la venta</label>
                     <div class="sale-inline-field sale-select-field">
                         <label for="sel_consulta">Consulta <span class="optional-label">(si aplica)</span></label>
@@ -757,8 +724,8 @@
                         <input type="text" id="c_others" placeholder="Descripción u otro producto"
                             style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
                     </div>
-                    <div class="sale-inline-field sale-select-field" id="sale_vendedora_field">
-                        <label for="sel_vendedora" id="sel_vendedora_label">Vendedora</label>
+                    <div class="sale-inline-field sale-select-field">
+                        <label for="sel_vendedora">Vendedora</label>
                         <div class="sale-select-control">
                         <select id="sel_vendedora" required
                             style="flex: 1; min-height: 32px; padding: 8px; border: 1px solid #cfcfcf; border-radius: 4px; background: #fff; font-size: 14px; box-sizing: border-box;">
@@ -770,7 +737,7 @@
                     </div>
                 </div>
 
-                <div class="form-group" id="sale_summary_group">
+                <div class="form-group">
                     <label for="c_data">Resumen de la venta</label>
                     <input type="text" id="c_data" readonly style="background-color: #f9f9f9;">
                 </div>
@@ -955,7 +922,6 @@
                         <option value="Agua">Agua</option>
                         <option value="Luz">Luz</option>
                         <option value="Internet">Internet</option>
-                        <option value="Garantía">Garantía</option>
                         <option value="Otros">Otros</option>
                         <option value="Sistema Roma">Sistema Roma</option>
                     </select>
